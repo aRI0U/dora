@@ -82,7 +82,7 @@ class SlurmConfig:
     gpus: int = 1
     mem_per_gpu: float = 40
     time: int = 1200
-    cpus_per_gpu: int = 10
+    cpus_per_gpu: tp.Optional[int] = 10
     cpus_per_task: tp.Optional[int] = None
     partition: str = "learnlab"
     comment: tp.Optional[str] = None
