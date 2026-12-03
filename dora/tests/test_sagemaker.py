@@ -8,6 +8,7 @@ from io import StringIO
 import os
 from pathlib import Path
 import re
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from ..sagemaker import (
     SagemakerJob,
     SagemakerWatcher,
     _call_aws_with_retry,
+    _clean_log_text,
     _lock_training_log,
     _stream_cloudwatch_training_job_logs,
     ensure_background_log_stream,
@@ -250,12 +252,43 @@ def test_ensure_background_log_stream_transfers_lock(tmp_path, monkeypatch):
 
     monkeypatch.setattr("dora.sagemaker.sp.Popen", _popen)
 
+    previous_umask = os.umask(0)
     try:
         assert ensure_background_log_stream("job", log_path)
         assert not ensure_background_log_stream("job", log_path)
     finally:
+        os.umask(previous_umask)
         for fd in lock_fds:
             os.close(fd)
+
+    assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
+    lock_path = log_path.with_suffix(".cloudwatch.lock")
+    assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("destination", ["log", "lock"])
+def test_ensure_background_log_stream_refuses_symlinks(tmp_path, monkeypatch, destination):
+    log_path = tmp_path / "job_0_log.out"
+    target = tmp_path / "existing-file"
+    target.write_text("unchanged")
+    symlink = log_path if destination == "log" else log_path.with_suffix(".cloudwatch.lock")
+    symlink.symlink_to(target)
+
+    def _unexpected_popen(*args, **kwargs):
+        raise AssertionError("a symlink should not be used by the background streamer")
+
+    monkeypatch.setattr("dora.sagemaker.sp.Popen", _unexpected_popen)
+
+    with pytest.raises(OSError):
+        ensure_background_log_stream("job", log_path)
+
+    assert target.read_text() == "unchanged"
+
+
+def test_cloudwatch_log_removes_terminal_control_characters():
+    message = "\x1b[32métape\t1\x00\x07#015#033[0m完了\u009b\x7f\r\nfin\x1b"
+
+    assert _clean_log_text(message) == "étape\t1\n完了\nfin"
 
 
 class _FakeAwsError(Exception):

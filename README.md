@@ -357,7 +357,8 @@ Other flags:
 
 ### Launching on Amazon SageMaker
 
-Install the optional SageMaker Python SDK v2 integration with `pip install -e '.[sagemaker]'`.
+On Python 3.9 or later, install the optional SageMaker Python SDK v2 integration with
+`pip install -e '.[sagemaker]'`.
 Configure AWS credentials and a region for the submitting process, and set the training execution
 role in the estimator configuration.
 
@@ -392,6 +393,13 @@ Import `SagemakerConfig` from `dora.conf`.
 Use the usual `dora launch` and `dora grid` commands to submit jobs. The `--partition` option
 overrides the SageMaker instance type. Use `dora launch --no_tail` to return after submission,
 or `dora info --job_id JOB_NAME --tail` to follow the CloudWatch log.
+
+For uploads, use a reviewed `source_dir`. The automatic Hydra bundle includes files from the
+entry point's source tree, configuration directory, and any local manifests. Keep credentials
+out of the upload, experiment arguments, and estimator fields such as `environment` and
+`hyperparameters`. Use a scoped execution role and retrieve any required secrets inside the
+training job. Keep Dora's output directory writable only by trusted users because Dora loads
+pickled job metadata from it.
 
 ## `dora info`: Inspecting an XP
 

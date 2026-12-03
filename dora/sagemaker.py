@@ -12,6 +12,7 @@ from pathlib import Path
 import os
 import re
 import shutil
+import stat
 import subprocess as sp
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from uuid import uuid4
 
 _ANSI_RE = re.compile(r"(?:\x1b|\033)\[[0-?]*[ -/]*[@-~]")
 _HASH_ANSI_RE = re.compile(r"#033\[[0-9;?]*[ -/]*[@-~]")
+_LOG_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _TRAINING_LOG_GROUP = "/aws/sagemaker/TrainingJobs"
 _TERMINAL_TRAINING_STATES = {"Completed", "Failed", "Stopped"}
 _TRANSIENT_AWS_ERROR_CODES = {
@@ -300,8 +302,8 @@ def _clean_log_text(text: str) -> str:
     text = text.replace("#015", "\r")
     text = _HASH_ANSI_RE.sub("", text)
     text = _ANSI_RE.sub("", text)
-    text = text.replace("\r\n", "\n")
-    return text
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return _LOG_CONTROL_RE.sub("", text)
 
 
 def training_job_log_path(folder: tp.Union[Path, str], job_id: str) -> Path:
@@ -309,10 +311,19 @@ def training_job_log_path(folder: tp.Union[Path, str], job_id: str) -> Path:
 
 
 @contextmanager
+def _open_for_append(path: Path):
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, 0o600), "a", encoding="utf-8") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(f"Expected a regular log file at {path}.")
+        yield stream
+
+
+@contextmanager
 def _lock_training_log(log_path: Path):
     import fcntl
 
-    with log_path.with_suffix(".cloudwatch.lock").open("a") as lock:
+    with _open_for_append(log_path.with_suffix(".cloudwatch.lock")) as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -343,7 +354,7 @@ def ensure_background_log_stream(job_id: str, log_path: tp.Union[Path, str]) -> 
     with _lock_training_log(log_path) as lock:
         if lock is None:
             return False
-        with log_path.open("a", encoding="utf-8") as stream:
+        with _open_for_append(log_path) as stream:
             # The child retains the lock until it is finished writing logs.
             sp.Popen(
                 cmd,
@@ -358,12 +369,13 @@ def ensure_background_log_stream(job_id: str, log_path: tp.Union[Path, str]) -> 
 
 def _ensure_log_file(log_path: Path):
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.touch(exist_ok=True)
+    with _open_for_append(log_path):
+        pass
 
 
 def _append_log_header(log_path: Path, message: str):
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with open(log_path, "a", encoding="utf-8") as stream:
+    with _open_for_append(log_path) as stream:
         stream.write(f"[{timestamp}] {message}\n")
 
 
@@ -374,13 +386,14 @@ def _stream_training_job_logs(job_id: str, log_path: str, wait: bool = True):
     except ImportError as error:
         raise ImportError(_INSTALL_SAGEMAKER) from error
 
-    Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+    path = Path(log_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     retry_config = Config(retries={"mode": "standard", "max_attempts": 15})
     boto_session = boto3.Session()
     logs_client = boto_session.client("logs", config=retry_config)
     sagemaker_client = boto_session.client("sagemaker", config=retry_config)
 
-    with open(log_path, "a", encoding="utf-8") as stream:
+    with _open_for_append(path) as stream:
         try:
             _stream_cloudwatch_training_job_logs(
                 job_id,
