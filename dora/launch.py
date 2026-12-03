@@ -15,6 +15,11 @@ from .conf import SubmitRules, update_from_args
 from .main import DecoratedMain
 from .shep import Shepherd
 from .log import simple_log
+from .sagemaker import (
+    CLOUDWATCH_INITIAL_LOG_LINES,
+    SagemakerJob,
+    ensure_background_log_stream,
+)
 from .utils import reliable_rmtree
 
 log = partial(simple_log, "Launch:")
@@ -22,8 +27,6 @@ log = partial(simple_log, "Launch:")
 
 def launch_action(args, main: DecoratedMain):
     shepherd = Shepherd(main, log=log)
-    slurm = main.get_slurm_config()
-    update_from_args(slurm, args)
     rules = SubmitRules()
     update_from_args(rules, args)
 
@@ -39,6 +42,8 @@ def launch_action(args, main: DecoratedMain):
             sheep.job.cancel()
         return
 
+    schedule = main.get_schedule_config()
+    update_from_args(schedule, args)
     if args.clear:
         log("Canceling current job...")
         if sheep.job is not None:
@@ -49,17 +54,26 @@ def launch_action(args, main: DecoratedMain):
             reliable_rmtree(sheep.xp.folder)
         sheep.job = None
 
-    shepherd.maybe_submit_lazy(sheep, slurm, rules)
+    shepherd.maybe_submit_lazy(sheep, schedule, rules)
     shepherd.commit()
 
     if args.tail or args.attach:
+        tail_lines = 200
+        if isinstance(sheep.job, SagemakerJob):
+            log_path = sheep.log
+            if log_path is not None:
+                ensure_background_log_stream(sheep.job.job_id, log_path)
+                tail_lines = CLOUDWATCH_INITIAL_LOG_LINES
         done = False
         tail_process = None
         wait = True
         try:
             while True:
-                if sheep.log.exists() and tail_process is None:
-                    tail_process = sp.Popen(["tail", "-n", "200", "-f", sheep.log])
+                log_path = sheep.log
+                if log_path is not None and log_path.exists() and tail_process is None:
+                    tail_process = sp.Popen(
+                        ["tail", "-n", str(tail_lines), "-f", log_path]
+                    )
                 if sheep.is_done("force"):
                     log("Remote process finished with state", sheep.state())
                     done = True

@@ -23,7 +23,7 @@ import typing as tp
 from treetable.table import _Node
 import treetable as tt
 
-from .conf import SlurmConfig
+from .conf import ScheduleConfig
 from .shep import Shepherd, Sheep
 
 
@@ -31,7 +31,7 @@ class ProcessException(RuntimeError):
     pass
 
 
-def _process(shepherd: Shepherd, argv: tp.List[str], slurm: SlurmConfig,
+def _process(shepherd: Shepherd, argv: tp.List[str], slurm: ScheduleConfig,
              job_array_index: tp.Optional[int] = None):
     try:
         return (shepherd.get_sheep_from_argv(argv), slurm, job_array_index)
@@ -44,7 +44,7 @@ class Herd:
     """Represents a herd of sheeps ready to be scheduled.
     """
     sheeps: tp.Dict[str, Sheep] = field(default_factory=OrderedDict)
-    slurm_configs: tp.Dict[str, SlurmConfig] = field(default_factory=dict)
+    slurm_configs: tp.Dict[str, ScheduleConfig] = field(default_factory=dict)
     job_arrays: tp.List[tp.List[str]] = field(default_factory=list)
 
     # Sheeps that need to be evaluated in a process pool for faster execution.
@@ -59,7 +59,7 @@ class Herd:
             sheep, slurm, job_array_index = future.result()
             self._add_sheep(sheep, slurm, job_array_index)
 
-    def add_sheep(self, shepherd: Shepherd, argv: tp.List[str], slurm: SlurmConfig,
+    def add_sheep(self, shepherd: Shepherd, argv: tp.List[str], slurm: ScheduleConfig,
                   pool: tp.Optional[ProcessPoolExecutor] = None):
         if self._job_array_launcher is None:
             self.job_arrays.append([])
@@ -69,7 +69,7 @@ class Herd:
         else:
             self._pendings.append(pool.submit(_process, shepherd, argv, slurm, job_array_index))
 
-    def _add_sheep(self, sheep: Sheep, slurm: SlurmConfig,
+    def _add_sheep(self, sheep: Sheep, slurm: ScheduleConfig,
                    job_array_index: tp.Optional[int] = None):
         if sheep.xp.sig in self.sheeps:
             return
@@ -93,7 +93,7 @@ class Launcher:
     have the same effect as in `Launcher.bind()`.
     """
 
-    def __init__(self, shepherd: Shepherd, slurm: SlurmConfig, herd: Herd,
+    def __init__(self, shepherd: Shepherd, slurm: ScheduleConfig, herd: Herd,
                  argv: tp.List[str] = [], pool: tp.Optional[ProcessPoolExecutor] = None):
         self._shepherd = shepherd
         self._main = self._shepherd.main

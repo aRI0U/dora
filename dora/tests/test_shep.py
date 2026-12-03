@@ -4,10 +4,14 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
-from ..conf import SubmitRules
+from ..__main__ import get_parser
+from ..conf import SagemakerConfig, SubmitRules
+from ..main import argparse_main
 from ..shep import Shepherd, _JobArray
+from ..sagemaker import SagemakerJob, SagemakerWatcher
 from .fake_shep import mock_shep
-from .test_main import get_main
+from .test_main import get_main, parser
+from .test_sagemaker import _DummyEstimator
 
 _ret = None
 
@@ -89,3 +93,23 @@ def test_dependent(tmpdir):
         assert len(sheep._dependent_jobs) == 2
         assert sheep._dependent_jobs[0].job_id == "1"
         assert sheep._dependent_jobs[1].job_id == "2"
+
+
+def test_sagemaker_launch_records_job(tmpdir, monkeypatch):
+    watcher = SagemakerWatcher()
+    monkeypatch.setattr(SagemakerJob, "watcher", watcher)
+    monkeypatch.setattr("dora.sagemaker._make_estimator", _DummyEstimator)
+    config = SagemakerConfig(estimator={
+        "output_path": "s3://bucket/runs",
+        "instance_type": "ml.g5.xlarge",
+    })
+    main = argparse_main(parser, dir=tmpdir, sagemaker=config)(lambda: None)
+    args = get_parser().parse_args(["launch", "--no_tail", "-p", "ml.g5.2xlarge", "--", "--a=1"])
+
+    args.action(args, main)
+    sheep = Shepherd(main).get_sheep_from_argv(["--a=1"])
+
+    assert isinstance(sheep.job, SagemakerJob)
+    assert sheep.log.exists()
+    assert _DummyEstimator.latest.kwargs["instance_type"] == "ml.g5.2xlarge"
+    assert _DummyEstimator.latest.kwargs["container_arguments"] == ["--a=1"]

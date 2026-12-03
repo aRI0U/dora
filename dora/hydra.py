@@ -13,6 +13,7 @@ from collections import namedtuple, OrderedDict
 from importlib.util import find_spec
 import json
 import logging
+import os
 from pathlib import Path
 import sys
 import typing as tp
@@ -29,8 +30,9 @@ else:
     old_hydra = False
 
 from omegaconf.dictconfig import DictConfig
+from omegaconf import OmegaConf
 
-from .conf import DoraConfig, SlurmConfig, update_from_hydra
+from .conf import DoraConfig, SagemakerConfig, ScheduleConfig, SlurmConfig, update_from_hydra
 from .main import DecoratedMain, MainFun
 from .xp import XP, get_xp, is_xp
 
@@ -138,11 +140,15 @@ class HydraMain(DecoratedMain):
         self.hydra_kwargs = kwargs
 
         module = main.__module__
-        if module == "__main__":
+        # ``multiprocessing`` executes the entry point in spawned workers as
+        # ``__mp_main__``. Like a directly executed ``__main__`` module, it can
+        # legitimately have no import spec, in which case ``find_spec`` raises
+        # a ValueError instead of returning a spec.
+        if module in ("__main__", "__mp_main__"):
             spec = sys.modules[module].__spec__
             if spec is None:
                 module_path = sys.argv[0]
-                self._job_name = module_path.rsplit(".", 2)[1]
+                self._job_name = Path(module_path).stem
             else:
                 assert spec.origin is not None
                 module_path = spec.origin
@@ -175,9 +181,31 @@ class HydraMain(DecoratedMain):
         dora.dir = Path(dora.dir)
         return dora
 
+    def get_schedule_config(self) -> ScheduleConfig:
+        backend = os.environ.get("DORA_SHEP_BACKEND", "").lower()
+        has_sagemaker = hasattr(self._base_cfg, "sagemaker")
+        if not backend and (os.environ.get("USE_SAGEMAKER") or (
+                has_sagemaker and not hasattr(self._base_cfg, "slurm"))):
+            backend = "sagemaker"
+        if backend != "sagemaker":
+            return self.get_slurm_config()
+        if not has_sagemaker:
+            raise ValueError("SageMaker scheduling requires a sagemaker configuration.")
+        node = self._base_cfg.sagemaker
+        if not isinstance(node, DictConfig):
+            raise ValueError("sagemaker must be a mapping.")
+        config = OmegaConf.to_container(node, resolve=True)
+        if not isinstance(config, dict) or not isinstance(config.get("estimator"), dict):
+            raise ValueError("sagemaker.estimator must be a mapping of estimator settings.")
+        inputs = config.get("inputs", {})
+        if not isinstance(inputs, dict):
+            raise ValueError("sagemaker.inputs must be a mapping of training channels.")
+        estimator = config["estimator"]
+        return SagemakerConfig(estimator=estimator, inputs=inputs,
+                               partition=estimator.get("instance_type"),
+                               time=estimator.get("max_run"))
+
     def get_slurm_config(self) -> SlurmConfig:
-        """Return default Slurm config for the launch and grid actions.
-        """
         slurm = SlurmConfig()
         if hasattr(self._base_cfg, "slurm"):
             update_from_hydra(slurm, self._base_cfg.slurm)

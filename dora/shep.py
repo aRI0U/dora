@@ -6,7 +6,7 @@
 
 """Scheduling and job monitoring utilities.
 """
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import dataclass, field
 import logging
 from pathlib import Path
@@ -21,13 +21,16 @@ from submitit import SlurmJob
 import submitit
 
 from . import git_save
-from .conf import SlurmConfig, SubmitRules
+from .conf import ScheduleConfig, SlurmConfig, SagemakerConfig, SubmitRules
 from .main import DecoratedMain
+from .sagemaker import SagemakerExecutor, SagemakerJob
 from .utils import try_load
 from .xp import XP, _get_sig, get_xp
 
 
 logger = logging.getLogger(__name__)
+
+Job = tp.Union[submitit.Job, SagemakerJob]
 
 
 PreemptionCallback = tp.Callable[[], None]
@@ -72,10 +75,10 @@ class Sheep:
     """
     def __init__(self, xp: XP):
         self.xp = xp
-        self.job: tp.Optional[submitit.SlurmJob] = None
+        self.job: tp.Optional[Job] = None
         # Other jobs contain the list of other jobs in the array
-        self._other_jobs: tp.List[submitit.SlurmJob] = []
-        self._dependent_jobs: tp.List[submitit.SlurmJob] = []
+        self._other_jobs: tp.List[Job] = []
+        self._dependent_jobs: tp.List[Job] = []
         if self._job_file.exists():
             content = try_load(self._job_file)
             if isinstance(content, tuple):
@@ -99,7 +102,7 @@ class Sheep:
         if job is None:
             return None
         state = job.watcher.get_state(job.job_id, mode)
-        if state == 'UNKNOWN' and other_jobs:
+        if state == 'UNKNOWN' and other_jobs and not isinstance(job, SagemakerJob):
             if any(job.state != 'UNKNOWN' for job in other_jobs):
                 # When cancelling single entries in a job array,
                 # sacct will just completely forget about it insted of marking
@@ -185,7 +188,7 @@ def no_log(x: str):
 
 @dataclass
 class _JobArray:
-    slurm_config: SlurmConfig
+    slurm_config: ScheduleConfig
     sheeps: tp.List[Sheep] = field(default_factory=list)
 
 
@@ -219,15 +222,11 @@ class Shepherd:
         self._arrays.mkdir(exist_ok=True, parents=True)
         self.log = log
 
-        # very hacky shit
-        self._executor = submitit.SlurmExecutor
-        if os.environ.get("USE_MPI"):
-            print("!!!!!!!!!!!")
-            self._executor = MPISlurmExecutor
+        self._executor = MPISlurmExecutor if os.environ.get("USE_MPI") else submitit.SlurmExecutor
 
         self._in_job_array: bool = False
         self._existing_git_clone: tp.Optional[Path] = None
-        self._to_cancel: tp.List[submitit.SlurmJob] = []
+        self._to_cancel: tp.List[Job] = []
         self._to_submit: tp.List[_JobArray] = []
 
         self._check_orphans()
@@ -264,13 +263,18 @@ class Shepherd:
 
     def update(self):
         """
-        Force an update of all job states with submitit.
+        Refresh the states of known jobs.
         """
         SlurmJob.watcher.update()
+        SagemakerJob.watcher.update()
 
     @contextmanager
-    def job_array(self, slurm_config: SlurmConfig):
+    def job_array(self, slurm_config: ScheduleConfig):
         """Context manager to launch XP in job array."""
+        if isinstance(slurm_config, SagemakerConfig):
+            # Each training job is submitted and recorded independently.
+            yield
+            return
         assert not self._in_job_array
         self._to_submit.append(_JobArray(slurm_config))
         self._in_job_array = True
@@ -279,7 +283,7 @@ class Shepherd:
         finally:
             self._in_job_array = False
 
-    def maybe_submit_lazy(self, sheep: Sheep, slurm_config: SlurmConfig, rules: SubmitRules):
+    def maybe_submit_lazy(self, sheep: Sheep, slurm_config: ScheduleConfig, rules: SubmitRules):
         """
         Decides whether to schedule a new job for the given sheep, based on the rules
         given in `rules`.
@@ -308,8 +312,8 @@ class Shepherd:
             assert slurm_config == self._to_submit[-1].slurm_config
             self._to_submit[-1].sheeps.append(sheep)
 
-    def cancel_lazy(self, job: tp.Optional[submitit.SlurmJob] = None,
-                    dependent_jobs: tp.Sequence[submitit.SlurmJob] = [],
+    def cancel_lazy(self, job: tp.Optional[Job] = None,
+                    dependent_jobs: tp.Sequence[Job] = [],
                     sheep: tp.Optional[Sheep] = None):
         """
         Cancel a job. The job is actually cancelled only when `commit()` is called.
@@ -350,10 +354,18 @@ class Shepherd:
     def _arrays(self) -> Path:
         return self.main.dora.dir / self.main.dora.shep.arrays
 
-    def _cancel(self, jobs: tp.List[SlurmJob]):
-        cancel_cmd = ["scancel"] + [job.job_id for job in jobs]
-        logger.debug("Running %s", " ".join(cancel_cmd))
-        sp.run(cancel_cmd, check=True)
+    def _cancel(self, jobs: tp.List[Job]):
+        slurm_ids = []
+        for job in jobs:
+            if isinstance(job, SagemakerJob):
+                if not job.watcher.is_done(job.job_id, "force"):
+                    job.cancel()
+            else:
+                slurm_ids.append(job.job_id)
+        if slurm_ids:
+            cancel_cmd = ["scancel"] + slurm_ids
+            logger.debug("Running %s", " ".join(cancel_cmd))
+            sp.run(cancel_cmd, check=True)
 
     def _get_submitit_executor(self, name: str, folder: Path,
                                slurm_config: SlurmConfig) -> submitit.SlurmExecutor:
@@ -422,7 +434,7 @@ class Shepherd:
 
     def _submit(self, job_array: _JobArray):
         sheeps = job_array.sheeps
-        slurm_config = job_array.slurm_config
+        config = job_array.slurm_config
         if not sheeps:
             return
 
@@ -433,10 +445,10 @@ class Shepherd:
         assert all(other.xp.dora.git_save == use_git_save for other in sheeps), \
             "All jobs inside an array must have the same value for git_save."""
 
-        requeue = True
-        if slurm_config.dependents:
+        dependents = config.dependents if isinstance(config, SlurmConfig) else 0
+        requeue = not dependents
+        if dependents:
             assert not is_array, "Cannot use dependent jobs and job arrays"
-            requeue = False
         if is_array:
             name_sig = _get_sig(sorted([sheep.xp.sig for sheep in sheeps]))
         else:
@@ -458,11 +470,20 @@ class Shepherd:
             if xp.rendezvous_file.exists():
                 xp.rendezvous_file.unlink()
 
-        executor = self._get_submitit_executor(name, submitit_folder, slurm_config)
-        jobs: tp.List[submitit.Job] = []
+        executor: tp.Union[SagemakerExecutor, submitit.SlurmExecutor]
+        orphan: tp.ContextManager[None]
+        if isinstance(config, SagemakerConfig):
+            executor = SagemakerExecutor(
+                folder=submitit_folder, instance_type=config.partition,
+                max_run=config.time, sagemaker=config.estimator, inputs=config.inputs)
+            orphan = nullcontext()
+        else:
+            executor = self._get_submitit_executor(name, submitit_folder, config)
+            orphan = self._enter_orphan(name)
+        jobs: tp.List[Job] = []
         if use_git_save and self._existing_git_clone is None:
             self._existing_git_clone = git_save.get_new_clone(self.main)
-        with self._enter_orphan(name):
+        with orphan:
             with ExitStack() as stack:
                 if use_git_save:
                     assert self._existing_git_clone is not None
@@ -475,17 +496,17 @@ class Shepherd:
                         git_save.assign_clone(sheep.xp, self._existing_git_clone)
                     jobs.append(executor.submit(
                         _SubmitItTarget(), self.main, sheep.xp.argv, requeue))
-                    if slurm_config.dependents:
+                    if dependents:
                         assert len(job_array.sheeps) == 1
-                        for dep_index in range(slurm_config.dependents):
-                            requeue = dep_index == slurm_config.dependents - 1
+                        for dep_index in range(dependents):
+                            requeue = dep_index == dependents - 1
                             last_job_id = jobs[-1].job_id
                             executor.update_parameters(
                                 additional_parameters={'dependency': f"afternotok:{last_job_id}"})
                             jobs.append(executor.submit(
                                 _SubmitItTarget(), self.main, sheep.xp.argv, requeue))
             dependent_jobs = []
-            if slurm_config.dependents:
+            if dependents:
                 dependent_jobs = jobs[1:]
                 jobs = jobs[:1]
 

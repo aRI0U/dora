@@ -98,6 +98,19 @@ class SlurmConfig:
 
 
 @dataclass
+class SagemakerConfig:
+    """SageMaker SDK estimator settings and optional named training inputs."""
+
+    estimator: tp.Dict[str, tp.Any] = field(default_factory=dict)
+    inputs: tp.Dict[str, tp.Any] = field(default_factory=dict)
+    partition: tp.Optional[str] = None  # Override the estimator's instance_type.
+    time: tp.Optional[int] = None  # Override the estimator's max_run in seconds.
+
+
+ScheduleConfig = tp.Union[SlurmConfig, SagemakerConfig]
+
+
+@dataclass
 class SubmitRules:
     """
     Submit rules describe in which case Shepherd will schedule new jobs.

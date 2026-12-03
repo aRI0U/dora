@@ -21,7 +21,7 @@ from pathlib import Path
 import typing as tp
 import sys
 
-from .conf import DoraConfig, SlurmConfig
+from .conf import DoraConfig, SlurmConfig, ScheduleConfig, SagemakerConfig
 from .names import NamesMixin
 from .xp import XP, _context
 
@@ -171,6 +171,10 @@ class DecoratedMain(NamesMixin):
         xp.link.load()
         return xp.link.history
 
+    def get_schedule_config(self) -> ScheduleConfig:
+        """Return the scheduler configuration for launch and grid actions."""
+        return self.get_slurm_config()
+
     def get_slurm_config(self) -> SlurmConfig:
         """Return default Slurm config for the launch and grid actions.
         """
@@ -190,10 +194,12 @@ class ArgparseMain(DecoratedMain):
             otherwise, it will stay as `--batch_size=32`.
     """
     def __init__(self, main: MainFun, dora: DoraConfig, parser: argparse.ArgumentParser,
-                 slurm: tp.Optional[SlurmConfig] = None, use_underscore: bool = True):
+                 slurm: tp.Optional[SlurmConfig] = None, use_underscore: bool = True,
+                 *, sagemaker: tp.Optional[SagemakerConfig] = None):
         super().__init__(main, dora)
         self.parser = parser
         self.use_underscore = use_underscore
+        self.sagemaker = sagemaker
         self.slurm = slurm
 
     def get_xp(self, argv: tp.Sequence[str]) -> XP:
@@ -232,6 +238,11 @@ class ArgparseMain(DecoratedMain):
             parts[name] = value
         return parts
 
+    def get_schedule_config(self) -> ScheduleConfig:
+        if self.sagemaker is not None:
+            return self.sagemaker
+        return super().get_schedule_config()
+
     def get_slurm_config(self) -> SlurmConfig:
         """Return default Slurm config for the launch and grid actions.
         """
@@ -244,6 +255,7 @@ def argparse_main(parser: argparse.ArgumentParser, *,
                   dir: tp.Union[str, Path] = "./outputs",
                   exclude: tp.Sequence[str] = [],
                   slurm: tp.Optional[SlurmConfig] = None,
+                  sagemaker: tp.Optional[SagemakerConfig] = None,
                   shared: tp.Optional[tp.Union[str, Path]] = None,
                   use_underscore: bool = True,
                   **kwargs):
@@ -256,6 +268,7 @@ def argparse_main(parser: argparse.ArgumentParser, *,
             of the XP signature.
         dir: path to store logs, checkpoints, etc. to.
         slurm: default slurm config for scheduling jobs.
+        sagemaker: SageMaker config to use for scheduling instead of Slurm.
         shared: path to the shared XP repository.
         use_underscore: if False, scheduling a job as `launcher(batch_size=32)`
             will translate to the command-line `--batch-size=32`,
@@ -268,5 +281,6 @@ def argparse_main(parser: argparse.ArgumentParser, *,
             shared=None if shared is None else Path(shared),
             exclude=list(exclude),
             **kwargs)
-        return ArgparseMain(main, dora, parser, use_underscore=use_underscore, slurm=slurm)
+        return ArgparseMain(main, dora, parser, slurm=slurm,
+                            use_underscore=use_underscore, sagemaker=sagemaker)
     return _decorator

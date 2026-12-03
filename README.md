@@ -355,6 +355,44 @@ Other flags:
 - `--clear`: cancel any previous job, clear the XP folder (i.e. delete checkpoints) and reschedule.
 
 
+### Launching on Amazon SageMaker
+
+Install the optional SageMaker Python SDK v2 integration with `pip install -e '.[sagemaker]'`.
+Configure AWS credentials and a region for the submitting process, and set the training execution
+role in the estimator configuration.
+
+For a Hydra project, add a top-level `sagemaker` section. This example assumes the training
+image already contains an entrypoint that accepts your Hydra overrides.
+
+```yaml
+sagemaker:
+  estimator:
+    image_uri: 123456789012.dkr.ecr.eu-west-1.amazonaws.com/my-training-image:latest
+    role: arn:aws:iam::123456789012:role/SageMakerTraining
+    instance_type: ml.g5.xlarge
+    instance_count: 1
+    max_run: 3600
+    output_path: s3://my-bucket/dora
+  inputs:
+    training:
+      s3_data: s3://my-bucket/training-data/
+      input_mode: File
+```
+
+`inputs` is optional. Dora appends the experiment signature to `output_path` and uses a
+`checkpoints` subdirectory of that prefix by default. Estimator `container_arguments`, when
+configured, precede the experiment arguments. For a script-mode image, set the estimator's
+`entry_point` and `source_dir` to upload your training code.
+
+Hydra selects SageMaker automatically when the config has a `sagemaker` section and no
+`slurm` section. Set `DORA_SHEP_BACKEND=sagemaker` if both sections exist. For argparse,
+pass `sagemaker=SagemakerConfig(estimator={...}, inputs={...})` to `@argparse_main`.
+Import `SagemakerConfig` from `dora.conf`.
+
+Use the usual `dora launch` and `dora grid` commands to submit jobs. The `--partition` option
+overrides the SageMaker instance type. Use `dora launch --no_tail` to return after submission,
+or `dora info --job_id JOB_NAME --tail` to follow the CloudWatch log.
+
 ## `dora info`: Inspecting an XP
 
 You can get information on an XP with the `dora info` command:

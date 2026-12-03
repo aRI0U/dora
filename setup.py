@@ -53,6 +53,7 @@ setup(
     extras_require={
         'dev': ['coverage', 'flake8', 'hiplot', 'hydra-core', 'hydra_colorlog',
                 'mypy', 'pdoc3', 'pytest', 'pytorch_lightning'],
+        'sagemaker': ['sagemaker>=2.177.1,<3'],
     },
     license='MIT',
     classifiers=[

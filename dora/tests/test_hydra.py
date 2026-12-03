@@ -6,9 +6,12 @@
 
 from pathlib import Path
 import sys
+from types import ModuleType
 
 import pytest
+from omegaconf import OmegaConf
 
+from ..conf import SagemakerConfig, SlurmConfig
 from ..hydra import hydra_main
 from ..git_save import assign_clone, get_new_clone, enter_clone, to_absolute_path
 from ..xp import get_xp, XP
@@ -31,6 +34,39 @@ def get_main(tmpdir):
     dora_main = hydra_main(config_path="./test_conf", config_name="test_conf")(_main)
     dora_main.dora.dir = tmpdir
     return dora_main
+
+
+def test_hydra_mp_main_without_spec(tmpdir, monkeypatch):
+    mp_main = ModuleType("__mp_main__")
+    mp_main.__spec__ = None
+    monkeypatch.setitem(sys.modules, "__mp_main__", mp_main)
+    monkeypatch.setattr(sys, "argv", [__file__])
+    monkeypatch.setattr(_main, "__module__", "__mp_main__")
+
+    main = get_main(tmpdir)
+
+    assert main.full_config_path == Path(__file__).parent.resolve() / "test_conf"
+
+
+def test_sagemaker_schedule_without_inputs(tmpdir, monkeypatch):
+    monkeypatch.setattr(_main, "__module__", __name__)
+    monkeypatch.delenv("DORA_SHEP_BACKEND", raising=False)
+    monkeypatch.delenv("USE_SAGEMAKER", raising=False)
+    main = get_main(tmpdir)
+    main._base_cfg = OmegaConf.create({
+        "sagemaker": {"estimator": {"instance_type": "ml.g5.xlarge", "max_run": 600}}
+    })
+
+    config = main.get_schedule_config()
+
+    assert isinstance(config, SagemakerConfig)
+    assert config.partition == "ml.g5.xlarge"
+    assert config.time == 600
+    assert config.inputs == {}
+    main._base_cfg.slurm = {"cpus_per_task": 5}
+    assert isinstance(main.get_schedule_config(), SlurmConfig)
+    monkeypatch.setenv("DORA_SHEP_BACKEND", "sagemaker")
+    assert main.get_schedule_config() == config
 
 
 def call(main, argv):

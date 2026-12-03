@@ -15,10 +15,36 @@ import shutil
 import sys
 
 from .main import DecoratedMain
-from .shep import Shepherd
+from .shep import Sheep, Shepherd
 from .log import simple_log, fatal
+from .sagemaker import (
+    CLOUDWATCH_INITIAL_LOG_LINES,
+    SagemakerJob,
+    ensure_background_log_stream,
+    ensure_logs_synced,
+)
 
 log = partial(simple_log, "Info:")
+
+
+def show_job_log(sheep: Sheep, tail: bool):
+    log_path = sheep.log
+    if log_path is None:
+        fatal("No log, sheep hasn't been scheduled yet.")
+    tail_lines = 200
+    if isinstance(sheep.job, SagemakerJob):
+        if tail:
+            ensure_background_log_stream(sheep.job.job_id, log_path)
+            tail_lines = CLOUDWATCH_INITIAL_LOG_LINES
+        else:
+            ensure_logs_synced(sheep.job.job_id, log_path)
+    if not log_path.exists():
+        fatal(f"Log {log_path} does not exist")
+    if tail:
+        os.execvp("tail", ["tail", "-n", str(tail_lines), "-f", log_path])
+    else:
+        with log_path.open() as stream:
+            shutil.copyfileobj(stream, sys.stdout, 4096)
 
 
 def info_action(args, main: DecoratedMain):
@@ -50,12 +76,6 @@ def info_action(args, main: DecoratedMain):
             shepherd.cancel_lazy(sheep=sheep)
             shepherd.commit()
     if args.log:
-        if sheep.log is None:
-            fatal("No log, sheep hasn't been scheduled yet.")
-        if not sheep.log.exists():
-            fatal(f"Log {sheep.log} does not exist")
-        shutil.copyfileobj(open(sheep.log, "r"), sys.stdout, 4096)
+        show_job_log(sheep, tail=False)
     if args.tail:
-        if not sheep.log.exists():
-            fatal(f"Log {sheep.log} does not exist")
-        os.execvp("tail", ["tail", "-n", "200", "-f", sheep.log])
+        show_job_log(sheep, tail=True)

@@ -18,12 +18,12 @@ from functools import partial
 import os
 from pathlib import Path
 import typing as tp
-import shutil
 import sys
 import time
 
-from .conf import SlurmConfig, SubmitRules, update_from_args
+from .conf import ScheduleConfig, SubmitRules, update_from_args
 from .explore import Explorer, Launcher, Herd
+from .info import show_job_log
 from .main import DecoratedMain
 from .log import colorize, simple_log, fatal
 from .shep import Sheep, Shepherd
@@ -128,7 +128,7 @@ def _get_explore(args, main):
 
 def grid_action(args: tp.Any, main: DecoratedMain):
     explorer = _get_explore(args, main)
-    slurm = main.get_slurm_config()
+    slurm = main.get_schedule_config()
     update_from_args(slurm, args)
     rules = SubmitRules()
     update_from_args(rules, args)
@@ -139,7 +139,7 @@ def grid_action(args: tp.Any, main: DecoratedMain):
 
 
 def run_grid(main: DecoratedMain, explorer: Explorer, grid_name: str,
-             rules: SubmitRules = SubmitRules(), slurm: tp.Optional[SlurmConfig] = None,
+             rules: SubmitRules = SubmitRules(), slurm: tp.Optional[ScheduleConfig] = None,
              args: RunGridArgs = RunGridArgs()) -> tp.List[Sheep]:
     """
     Run a grid search, this is the API underlying the `dora grid` command,
@@ -152,8 +152,7 @@ def run_grid(main: DecoratedMain, explorer: Explorer, grid_name: str,
         grid_name (str): this must be a unique name for the grid.
         rules (SubmitRules): see `dora.conf.SubmitRules`, those defines the
             rules for rescheduling failed XP etc.
-        slurm (SlurmConfig or None): if provided, this will override
-            the default Slurm config defined my the `main` argument.
+        slurm (ScheduleConfig or None): overrides the default scheduler config from `main`.
 
     Returns:
         A list of `dora.shep.Sheep`.
@@ -161,7 +160,7 @@ def run_grid(main: DecoratedMain, explorer: Explorer, grid_name: str,
     """
     assert isinstance(explorer, Explorer)
     if slurm is None:
-        slurm = main.get_slurm_config()
+        slurm = main.get_schedule_config()
 
     grid_folder = main.dora.dir / main.dora._grids / grid_name
     grid_folder.mkdir(exist_ok=True, parents=True)
@@ -291,18 +290,11 @@ def run_grid(main: DecoratedMain, explorer: Explorer, grid_name: str,
             sheep = sheeps[index]
         except IndexError:
             fatal(f"Invalid index {args.folder}")
-        name = main.get_name(sheep.xp)
         if args.folder is not None:
             print(sheep.xp.folder)
-        elif args.tail is not None:
-            if not sheep.log.exists():
-                fatal(f"Log {sheep.log} does not exist")
-            os.execvp("tail", ["tail", "-n", "200", "-f", sheep.log])
         else:
-            if not sheep.log.exists():
-                fatal(f"Log file does not exist for sheep {name}.")
             try:
-                shutil.copyfileobj(open(sheep.log), sys.stdout)
+                show_job_log(sheep, tail=args.tail is not None)
             except BrokenPipeError:
                 pass
         return sheeps
