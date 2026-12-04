@@ -33,7 +33,7 @@ def isolated_job_watcher(monkeypatch):
 
 
 class _DummyMain:
-    def get_xp(self, argv):
+    def get_xp(self, _argv):
         return SimpleNamespace(sig="abc123")
 
 
@@ -66,7 +66,7 @@ def test_sagemaker_submit_uses_final_job_name_for_logs(tmpdir, monkeypatch):
         max_run=123,
     )
 
-    job = executor.submit(None, _DummyMain(), ["--flag"], requeue=True)
+    job = executor.submit(_DummyMain(), ["--flag"])
 
     assert job.job_id == "real-job-id"
     assert _DummyEstimator.latest.fit_inputs is None
@@ -88,7 +88,7 @@ def test_sagemaker_submit_passes_configured_inputs(tmpdir, monkeypatch):
         max_run=123,
     )
 
-    job = executor.submit(None, _DummyMain(), ["--flag"], requeue=True)
+    job = executor.submit(_DummyMain(), ["--flag"])
 
     assert job.job_id == "real-job-id"
     assert _DummyEstimator.latest.fit_inputs == {
@@ -138,7 +138,7 @@ def test_sagemaker_submit_bundles_entrypoint_and_hydra_configs(tmp_path, monkeyp
         max_run=123,
     )
 
-    executor.submit(None, main, ["data=new_dataset"], requeue=True)
+    executor.submit(main, ["data=new_dataset"])
 
     assert _InspectingEstimator.latest.source_files == [
         "configs/data/new_dataset.yaml",
@@ -162,7 +162,7 @@ def test_sagemaker_submit_drops_training_plan_for_instance_override(tmpdir, monk
         max_run=123,
     )
 
-    executor.submit(None, _DummyMain(), ["--flag"], requeue=True)
+    executor.submit(_DummyMain(), ["--flag"])
 
     assert _DummyEstimator.latest.kwargs["instance_type"] == "ml.g6e.2xlarge"
     assert "training_plan" not in _DummyEstimator.latest.kwargs
@@ -183,9 +183,9 @@ def test_sagemaker_submit_preserves_explicit_estimator_config(tmp_path, monkeypa
     }
     executor = SagemakerExecutor(folder=tmp_path, sagemaker=estimator_cfg)
 
-    executor.submit(None, _DummyMain(), ["--flag"])
+    executor.submit(_DummyMain(), ["--flag"])
     first_submission = _DummyEstimator.latest
-    executor.submit(None, _DummyMain(), ["--flag"])
+    executor.submit(_DummyMain(), ["--flag"])
 
     assert first_submission.kwargs == {
         **estimator_cfg,
@@ -202,7 +202,7 @@ def test_sagemaker_submit_requires_source_dir_without_hydra(tmp_path):
     executor = SagemakerExecutor(folder=tmp_path, sagemaker={"entry_point": "train.py"})
 
     with pytest.raises(ValueError, match="SageMaker source_dir"):
-        executor.submit(None, _DummyMain(), [])
+        executor.submit(_DummyMain(), [])
 
 
 def test_sagemaker_watcher_refreshes_and_cancels(monkeypatch):
@@ -247,7 +247,7 @@ def test_ensure_background_log_stream_transfers_lock(tmp_path, monkeypatch):
     log_path = tmp_path / "job_0_log.out"
     lock_fds = []
 
-    def _popen(*args, pass_fds, **kwargs):
+    def _popen(*_args, pass_fds, **_kwargs):
         lock_fds.append(os.dup(pass_fds[0]))
 
     monkeypatch.setattr("dora.sagemaker.sp.Popen", _popen)
@@ -318,7 +318,7 @@ def test_cloudwatch_408_is_retried():
 
 def test_cloudwatch_initial_history_is_limited_to_500_lines():
     class _LogsClient:
-        def describe_log_streams(self, **kwargs):
+        def describe_log_streams(self, **_kwargs):
             return {
                 "logStreams": [
                     {"logStreamName": "job/algo-1"},
@@ -352,7 +352,7 @@ def test_cloudwatch_stream_continues_from_forward_token():
         def __init__(self):
             self.requests = []
 
-        def describe_log_streams(self, **kwargs):
+        def describe_log_streams(self, **_kwargs):
             return {"logStreams": [{"logStreamName": "job/algo-1"}]}
 
         def get_log_events(self, **kwargs):
@@ -370,7 +370,7 @@ def test_cloudwatch_stream_continues_from_forward_token():
             return {"events": events, "nextForwardToken": next_token}
 
     class _SagemakerClient:
-        def describe_training_job(self, **kwargs):
+        def describe_training_job(self, **_kwargs):
             return {"TrainingJobStatus": "Completed"}
 
     logs_client = _LogsClient()

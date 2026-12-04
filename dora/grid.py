@@ -34,7 +34,7 @@ import treetable as tt
 log: tp.Callable[[str], None] = partial(simple_log, "Grid:")
 
 
-def no_print(*args, **kwargs):
+def no_print(*_args, **_kwargs):
     pass
 
 
@@ -96,19 +96,19 @@ def _get_explore(args, main):
 
     grids = import_or_fatal(grid_package)
 
+    pkg_root = Path(grids.__file__).parent
+    grid_filename = None
     if args.grid is not None:
         grid_filename = args.grid.replace('.', '/') + '.py'
-        grid_file = Path(grids.__file__).parent / grid_filename
-    if args.grid is None or not grid_file.exists():
+    if grid_filename is None or not (pkg_root / grid_filename).exists():
         candidates = []
-        pkg_root = Path(grids.__file__).parent
-        for root, folders, files in os.walk(pkg_root):
+        for root, _, files in os.walk(pkg_root):
             for file in files:
                 fullpath = (Path(root) / file).relative_to(pkg_root)
                 if fullpath.name.endswith('.py') and not fullpath.name.startswith('_'):
                     fullpath = fullpath.parent / fullpath.stem
                     candidates.append(str(fullpath).replace('/', '.'))
-        if args.grid is not None and not grid_file.exists():
+        if grid_filename is not None:
             log(f'No grid file {grid_filename} in package {grid_package}. '
                 'Maybe you made a typo?')
         log(f"Potential grids are: {', '.join(candidates)}")
@@ -214,8 +214,7 @@ def run_grid(main: DecoratedMain, explorer: Explorer, grid_name: str,
                 jobs = try_load(job_file)
                 if jobs is not None:
                     job = jobs[0]
-                    if len(jobs) == 3:
-                        dependent_jobs = jobs[2]
+                    dependent_jobs = jobs[2] if len(jobs) == 3 else []
                     log(f"Canceling job {job.job_id} from unloadable sheep {child.name}.")
                     shepherd.cancel_lazy(job, dependent_jobs)
             else:

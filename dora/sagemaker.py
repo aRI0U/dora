@@ -20,7 +20,7 @@ import time
 import typing as tp
 from uuid import uuid4
 
-_ANSI_RE = re.compile(r"(?:\x1b|\033)\[[0-?]*[ -/]*[@-~]")
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _HASH_ANSI_RE = re.compile(r"#033\[[0-9;?]*[ -/]*[@-~]")
 _LOG_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _TRAINING_LOG_GROUP = "/aws/sagemaker/TrainingJobs"
@@ -193,8 +193,6 @@ class SagemakerWatcher:
     @staticmethod
     def _map_state(status: str) -> str:
         mapping = {
-            "Completed": "COMPLETED",
-            "Failed": "FAILED",
             "Stopped": "CANCELLED",
             "InProgress": "RUNNING",
         }
@@ -233,7 +231,7 @@ def _training_job_name(base_name: str, signature: str) -> str:
 
 
 class SagemakerExecutor:
-    job_class = SagemakerJob
+    """Submit Dora experiments as SageMaker training jobs."""
 
     def __init__(
         self,
@@ -241,12 +239,10 @@ class SagemakerExecutor:
         **parameters,
     ) -> None:
         self.folder = Path(folder).absolute()
-        self.parameters = dict(parameters)
+        self.parameters = parameters
 
-    def update_parameters(self, **kwargs):
-        self.parameters.update(kwargs)
-
-    def submit(self, tgt, main, argv: tp.Sequence[str], requeue: bool = True) -> SagemakerJob:
+    def submit(self, main, argv: tp.Sequence[str]) -> SagemakerJob:
+        """Start a training job with the experiment's command-line arguments."""
         estimator_cfg = dict(self.parameters["sagemaker"])
         instance_type = self.parameters.get("instance_type")
         if instance_type is not None:
@@ -289,13 +285,8 @@ class SagemakerExecutor:
             job_id = training_job.name
 
         log_path = training_job_log_path(self.folder, job_id)
-        _ensure_log_file(log_path)
         _append_log_header(log_path, f"Scheduled SageMaker training job {job_id}.")
         return SagemakerJob(job_id)
-
-    @contextmanager
-    def batch(self):
-        yield
 
 
 def _clean_log_text(text: str) -> str:
@@ -332,12 +323,13 @@ def _lock_training_log(log_path: Path):
             yield lock
 
 
-def ensure_logs_synced(job_id: str, log_path: tp.Union[Path, str], wait: bool = False):
+def ensure_logs_synced(job_id: str, log_path: tp.Union[Path, str]):
+    """Fetch recent CloudWatch logs once if a background writer is not active."""
     log_path = Path(log_path)
     _ensure_log_file(log_path)
     with _lock_training_log(log_path) as lock:
         if lock is not None:
-            _stream_training_job_logs(job_id, str(log_path), wait=wait)
+            _stream_training_job_logs(job_id, str(log_path), wait=False)
 
 
 def ensure_background_log_stream(job_id: str, log_path: tp.Union[Path, str]) -> bool:
@@ -348,7 +340,7 @@ def ensure_background_log_stream(job_id: str, log_path: tp.Union[Path, str]) -> 
         "-c",
         (
             "from dora.sagemaker import _stream_training_job_logs; "
-            f"_stream_training_job_logs({job_id!r}, {str(log_path)!r})"
+            f"_stream_training_job_logs({job_id!r}, {str(log_path)!r}, wait=True)"
         ),
     ]
     with _lock_training_log(log_path) as lock:
@@ -374,12 +366,13 @@ def _ensure_log_file(log_path: Path):
 
 
 def _append_log_header(log_path: Path, message: str):
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _open_for_append(log_path) as stream:
         stream.write(f"[{timestamp}] {message}\n")
 
 
-def _stream_training_job_logs(job_id: str, log_path: str, wait: bool = True):
+def _stream_training_job_logs(job_id: str, log_path: str, *, wait: bool):
     try:
         import boto3
         from botocore.config import Config  # type: ignore[import-untyped]

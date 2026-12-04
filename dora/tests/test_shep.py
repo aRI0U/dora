@@ -13,9 +13,6 @@ from .fake_shep import mock_shep
 from .test_main import get_main, parser
 from .test_sagemaker import _DummyEstimator
 
-_ret = None
-
-
 def test_shep(tmpdir):
     with mock_shep():
         main = get_main(tmpdir)

@@ -39,7 +39,7 @@ from .xp import XP, get_xp, is_xp
 logger = logging.getLogger(__name__)
 
 
-def _no_copy(self: tp.Any, memo: tp.Any):
+def _no_copy(self: tp.Any, _memo: tp.Any):
     # Dirty trick to speed up Hydra, will remove when Hydra 1.1
     # is released, which solves the issues.
     return self
@@ -55,14 +55,15 @@ class _NotThere:
 NotThere = _NotThere()
 
 
-def _compare_config(ref, other, path=[]):
+def _compare_config(ref, other, path=None):
     """
     Given two configs, gives an iterator over all the differences. For each difference,
     this will give a _Difference namedtuple.
     """
+    if path is None:
+        path = []
     keys = sorted(ref.keys())
     remaining = sorted(set(other.keys()) - set(ref.keys()))
-    delta = []
     path.append(None)
     for key in keys:
         path[-1] = key
@@ -83,7 +84,6 @@ def _compare_config(ref, other, path=[]):
         other_value = other[key]
         yield _Difference(list(path), key, ref, other, NotThere, other_value)
     path.pop(-1)
-    return delta
 
 
 def _simplify_argv(argv: tp.Sequence[str]) -> tp.List[str]:
@@ -91,13 +91,11 @@ def _simplify_argv(argv: tp.Sequence[str]) -> tp.List[str]:
     seen = set()
     for arg in list(argv)[::-1]:
         assert '=' in arg, f'Argument {arg} does not contain ='
-        key, value = arg.split('=', 1)
-        key = key.strip()
+        key = arg.partition('=')[0].strip()
         if key in seen:
             continue
-        else:
-            seen.add(key)
-            simplified.append(arg)
+        seen.add(key)
+        simplified.append(arg)
     return simplified[::-1]
 
 
@@ -163,7 +161,6 @@ class HydraMain(DecoratedMain):
         if config_path is not None:
             self.full_config_path = self.full_config_path / config_path
 
-        self._initialized = False
         self._base_cfg = self._get_config()
         self._config_groups = self._get_config_groups()
         dora = self._get_dora()
@@ -216,8 +213,7 @@ class HydraMain(DecoratedMain):
         cfg = self._get_config(argv)
         base, delta = self._get_base_config(argv)
         delta += self._get_delta(base, cfg)
-        xp = XP(dora=self.dora, cfg=cfg, argv=argv, delta=delta)
-        return xp
+        return XP(dora=self.dora, cfg=cfg, argv=argv, delta=delta)
 
     def value_to_argv(self, arg: tp.Any) -> tp.List[str]:
         # Here we get the raw stuff from what is passed to the grid launcher.
@@ -269,9 +265,7 @@ class HydraMain(DecoratedMain):
             return list(gh.list_all_config_groups())
 
     def _is_active(self, argv: tp.List[str]) -> bool:
-        if '-m' in argv or '--multirun' in argv:
-            return False
-        return True
+        return '-m' not in argv and '--multirun' not in argv
 
     def _get_base_config(
             self, overrides: tp.List[str] = []

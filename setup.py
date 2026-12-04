@@ -6,9 +6,10 @@
 # author: adefossez
 # Inspired from https://github.com/kennethreitz/setup.py
 
+from ast import literal_eval
 from pathlib import Path
 
-from setuptools import setup, find_packages
+from setuptools import find_packages, setup
 
 NAME = 'dora_search'
 DESCRIPTION = 'Easy grid searches for ML.'
@@ -17,15 +18,16 @@ URL = 'https://github.com/facebookresearch/dora'
 EMAIL = 'defossez@fb.com'
 AUTHOR = 'Alexandre Défossez'
 REQUIRES_PYTHON = '>=3.7.0'
-
-for line in open('dora/__init__.py'):
-    line = line.strip()
-    if '__version__' in line:
-        context = {}
-        exec(line, context)
-        VERSION = context['__version__']
-
 HERE = Path(__file__).parent
+
+with (HERE / 'dora' / '__init__.py').open(encoding='utf-8') as init_file:
+    for line in init_file:
+        name, _, value = line.partition('=')
+        if name.strip() == '__version__':
+            VERSION = literal_eval(value.strip())
+            break
+    else:
+        raise RuntimeError('Could not find the Dora version.')
 
 try:
     with open(HERE / "README.md", encoding='utf-8') as f:

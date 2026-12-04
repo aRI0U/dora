@@ -88,7 +88,6 @@ def launch_action(args, main: DecoratedMain):
                     # Give some time to tail to do its job.
                     time.sleep(2)
                 tail_process.kill()
-            if args.attach and not done:
-                if sheep.job is not None:
-                    log(f"attach is set, killing remote job {sheep.job.job_id}")
-                    sheep.job.cancel()
+            if args.attach and not done and sheep.job is not None:
+                log(f"attach is set, killing remote job {sheep.job.job_id}")
+                sheep.job.cancel()

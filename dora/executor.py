@@ -63,7 +63,6 @@ def start_ddp_workers(main, argv, num_workers: tp.Optional[int] = None):
     if not world_size:
         fatal(
             "DDP is only available on GPU. Make sure GPUs are properly configured with cuda.")
-        sys.exit(1)
 
     xp = main.get_xp(argv)
     xp.folder.mkdir(exist_ok=True, parents=True)

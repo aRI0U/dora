@@ -96,29 +96,19 @@ class Sheep:
         return self.xp.folder / self.xp.dora.shep.job_file
 
     @staticmethod
-    def _get_state(job, other_jobs=[], mode="standard"):
+    def _get_state(job, other_jobs=(), mode="standard"):
         """Return the current state of the `Sheep`.
         """
         if job is None:
             return None
         state = job.watcher.get_state(job.job_id, mode)
-        if state == 'UNKNOWN' and other_jobs and not isinstance(job, SagemakerJob):
-            if any(job.state != 'UNKNOWN' for job in other_jobs):
-                # When cancelling single entries in a job array,
-                # sacct will just completely forget about it insted of marking
-                # it as cancelled. So we use a specific 'MISSING' status to handle that.
-                state = 'MISSING'
+        if (state == 'UNKNOWN' and not isinstance(job, SagemakerJob)
+                and any(other.state != 'UNKNOWN' for other in other_jobs)):
+            # sacct can omit a cancelled array entry instead of marking it as cancelled.
+            return 'MISSING'
         if state.startswith('CANCELLED'):
             return 'CANCELLED'
         return state
-
-    @staticmethod
-    def _is_done(job, mode="standard"):
-        """Return True if the job is no longer running on the cluster.
-        """
-        if job is None:
-            return True
-        return job.watcher.is_done(job.job_id, mode)
 
     def is_done(self, mode="standard"):
         """Return True if the job is no longer running on the cluster.
@@ -128,12 +118,8 @@ class Sheep:
         if self._dependent_jobs:
             assert len(self._other_jobs) <= 1
             chain = [self.job] + self._dependent_jobs
-            for job in chain:
-                if not job.watcher.is_done(job.job_id, mode):
-                    return False
-            return True
-        else:
-            return self.job.watcher.is_done(self.job.job_id, mode)
+            return all(job.watcher.is_done(job.job_id, mode) for job in chain)
+        return self.job.watcher.is_done(self.job.job_id, mode)
 
     def state(self, mode="standard"):
         if self._dependent_jobs:
@@ -141,12 +127,11 @@ class Sheep:
             assert len(self._other_jobs) <= 1
             chain = [self.job] + self._dependent_jobs
             for job in chain:
-                state = Sheep._get_state(job, [], mode)
-                if state == 'COMPLETED' or not Sheep._is_done(job, mode):
+                state = Sheep._get_state(job, mode=mode)
+                if state == 'COMPLETED' or not job.watcher.is_done(job.job_id, mode):
                     return state
             return state
-        else:
-            return self._get_state(self.job, self._other_jobs, mode)
+        return self._get_state(self.job, self._other_jobs, mode)
 
     def _log(self, job_id: str) -> Path:
         return self.xp.submitit / f"{job_id}_0_log.out"
@@ -180,10 +165,8 @@ class Sheep:
         return out
 
 
-def no_log(x: str):
-    """No logging logging function, passed to `Shepherd`.
-    """
-    pass
+def no_log(_message: str):
+    """Discard messages when the shepherd has no logger."""
 
 
 @dataclass
@@ -194,16 +177,17 @@ class _JobArray:
 
 class MPISlurmExecutor(submitit.SlurmExecutor):
     def __init__(
-        self, folder: tp.Union[Path, str], max_num_timeout: int = 3, python: tp.Optional[str] = None, **parameters
+        self, folder: tp.Union[Path, str], max_num_timeout: int = 3,
+        python: tp.Optional[str] = None, **parameters,
     ) -> None:
-        super(MPISlurmExecutor, self).__init__(folder, max_num_timeout=max_num_timeout, python=python)
+        super().__init__(folder, max_num_timeout=max_num_timeout, python=python)
         self.parameters = parameters
-        self.parameters["use_srun"] = False  # since we use mpirun we want to disable the srun prefix in the command
+        self.parameters["use_srun"] = False  # mpirun replaces the srun prefix.
 
     @property
     def _submitit_command_str(self) -> str:
         prefix = "time mpirun -np $SLURM_NTASKS -x NCCL_SOCKET_IFNAME=ib"
-        return prefix + ' ' + super(MPISlurmExecutor, self)._submitit_command_str
+        return prefix + ' ' + super()._submitit_command_str
 
 
 class Shepherd:
@@ -440,35 +424,28 @@ class Shepherd:
 
         is_array = len(sheeps) > 1
         first = sheeps[0]
-        self.main.init_xp(first.xp)
         use_git_save = first.xp.dora.git_save
         assert all(other.xp.dora.git_save == use_git_save for other in sheeps), \
             "All jobs inside an array must have the same value for git_save."""
 
         dependents = config.dependents if isinstance(config, SlurmConfig) else 0
-        requeue = not dependents
         if dependents:
             assert not is_array, "Cannot use dependent jobs and job arrays"
-        if is_array:
-            name_sig = _get_sig(sorted([sheep.xp.sig for sheep in sheeps]))
-        else:
-            name_sig = first.xp.sig
-        if is_array:
-            name = self.main.name + "_array_" + name_sig
-        else:
-            name = self.main.name + "_" + name_sig
-
-        if is_array:
-            submitit_folder = self._arrays / name
-        else:
-            submitit_folder = first.xp._xp_submitit
-        submitit_folder.mkdir(exist_ok=True)
 
         for sheep in sheeps:
             xp = sheep.xp
             self.main.init_xp(xp)
             if xp.rendezvous_file.exists():
                 xp.rendezvous_file.unlink()
+
+        if is_array:
+            name_sig = _get_sig(sorted(sheep.xp.sig for sheep in sheeps))
+            name = self.main.name + "_array_" + name_sig
+            submitit_folder = self._arrays / name
+        else:
+            name = self.main.name + "_" + first.xp.sig
+            submitit_folder = first.xp._xp_submitit
+        submitit_folder.mkdir(exist_ok=True)
 
         executor: tp.Union[SagemakerExecutor, submitit.SlurmExecutor]
         orphan: tp.ContextManager[None]
@@ -488,39 +465,38 @@ class Shepherd:
                 if use_git_save:
                     assert self._existing_git_clone is not None
                     stack.enter_context(git_save.enter_clone(self._existing_git_clone))
-                if is_array:
+                if is_array and not isinstance(executor, SagemakerExecutor):
                     stack.enter_context(executor.batch())
-                for sheep in job_array.sheeps:
+                for sheep in sheeps:
                     if use_git_save:
                         assert self._existing_git_clone is not None
                         git_save.assign_clone(sheep.xp, self._existing_git_clone)
+                    if isinstance(executor, SagemakerExecutor):
+                        jobs.append(executor.submit(self.main, sheep.xp.argv))
+                        continue
                     jobs.append(executor.submit(
-                        _SubmitItTarget(), self.main, sheep.xp.argv, requeue))
-                    if dependents:
-                        assert len(job_array.sheeps) == 1
-                        for dep_index in range(dependents):
-                            requeue = dep_index == dependents - 1
-                            last_job_id = jobs[-1].job_id
-                            executor.update_parameters(
-                                additional_parameters={'dependency': f"afternotok:{last_job_id}"})
-                            jobs.append(executor.submit(
-                                _SubmitItTarget(), self.main, sheep.xp.argv, requeue))
+                        _SubmitItTarget(), self.main, sheep.xp.argv, not dependents))
+                    for dep_index in range(dependents):
+                        requeue = dep_index == dependents - 1
+                        last_job_id = jobs[-1].job_id
+                        executor.update_parameters(
+                            additional_parameters={'dependency': f"afternotok:{last_job_id}"})
+                        jobs.append(executor.submit(
+                            _SubmitItTarget(), self.main, sheep.xp.argv, requeue))
             dependent_jobs = []
             if dependents:
                 dependent_jobs = jobs[1:]
                 jobs = jobs[:1]
 
-            # Now we can access jobs
             for sheep, job in zip(sheeps, jobs):
-                # See commment in `Sheep.state` function above for storing all jobs in the array.
-                pickle.dump((job, jobs, dependent_jobs), open(sheep._job_file, "wb"))
+                # Keep the array's other jobs for the missing-job check in Sheep._get_state.
+                with sheep._job_file.open("wb") as stream:
+                    pickle.dump((job, jobs, dependent_jobs), stream)
                 logger.debug("Created job with id %s", job.job_id)
-                sheep.job = job  # type: ignore
-                sheep._other_jobs = jobs  # type: ignore
-                sheep._dependent_jobs = dependent_jobs  # type: ignore
-                link = self._by_id / job.job_id
-                link = link
-                link.symlink_to(sheep.xp.folder.resolve())
+                sheep.job = job
+                sheep._other_jobs = jobs
+                sheep._dependent_jobs = dependent_jobs
+                (self._by_id / job.job_id).symlink_to(sheep.xp.folder.resolve())
                 if is_array:
                     # We link the array submitit folder to be sure
                     # we keep an history of all arrays the XP was in.
