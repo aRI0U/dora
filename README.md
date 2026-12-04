@@ -1,5 +1,9 @@
 # Dora The Explorer, a friendly experiment manager
 
+> This fork of [facebookresearch/dora](https://github.com/facebookresearch/dora)
+> adds MPI support on `main` and Amazon SageMaker support on the
+> [`sagemaker` branch](https://github.com/aRI0U/dora/tree/sagemaker).
+
 ![tests badge](https://github.com/facebookresearch/dora/workflows/tests/badge.svg)
 ![linter badge](https://github.com/facebookresearch/dora/workflows/linter/badge.svg)
 
